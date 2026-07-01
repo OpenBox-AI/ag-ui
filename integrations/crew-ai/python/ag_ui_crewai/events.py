@@ -2,7 +2,7 @@
 This file is used to bridge the events from the crewai event bus to the ag-ui event bus.
 """
 
-from crewai.utilities.events.base_events import BaseEvent
+from crewai.events.base_events import BaseEvent
 from ag_ui.core.events import (
   ToolCallChunkEvent,
   TextMessageChunkEvent,

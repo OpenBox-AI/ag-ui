@@ -13,7 +13,7 @@ from litellm.types.utils import (
 )
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 from crewai.flow.flow import FlowState
-from crewai.utilities.events import crewai_event_bus
+from crewai.events import crewai_event_bus
 from pydantic import BaseModel, Field, TypeAdapter
 from ag_ui.core import EventType, Message
 from .context import flow_context

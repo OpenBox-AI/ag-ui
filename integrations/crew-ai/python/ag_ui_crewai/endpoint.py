@@ -12,14 +12,14 @@ from fastapi.responses import StreamingResponse
 
 from ._env import _parse_env_float
 
-from crewai.utilities.events import (
+from crewai.events import (
     FlowStartedEvent,
     FlowFinishedEvent,
     MethodExecutionStartedEvent,
     MethodExecutionFinishedEvent,
 )
 from crewai.flow.flow import Flow
-from crewai.utilities.events.base_event_listener import BaseEventListener
+from crewai.events.base_event_listener import BaseEventListener
 from crewai import Crew
 
 from ag_ui.core import (

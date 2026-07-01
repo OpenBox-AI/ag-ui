@@ -4,7 +4,7 @@ import json
 from typing import Any, cast
 from crewai import Crew, Flow
 from crewai.flow import start
-from crewai.cli.crew_chat import (
+from crewai.utilities.crew_chat import (
   initialize_chat_llm as crew_chat_initialize_chat_llm,
   generate_crew_chat_inputs as crew_chat_generate_crew_chat_inputs,
   generate_crew_tool_schema as crew_chat_generate_crew_tool_schema,

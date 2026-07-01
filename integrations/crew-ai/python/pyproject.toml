@@ -15,7 +15,7 @@ python = "<3.14,>=3.10"
 ag-ui-protocol = ">=0.1.10"
 fastapi = "^0.115.12"
 uvicorn = "^0.34.3"
-crewai = "^0.130.0"
+crewai = { version = "^1.14", extras = ["litellm"] }
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0"

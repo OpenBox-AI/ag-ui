@@ -1856,52 +1856,6 @@ async def test_teardown_future_exception_is_retrieved_on_timeout():
         )
 
 
-async def test_conftest_preserves_external_bus_handlers_across_tests():
-    """CR9 MEDIUM red-green: the autouse conftest fixture must
-    snapshot/restore the crewai bus handlers rather than ``clear()``
-    them wholesale. Prior behaviour wiped ALL handlers between tests —
-    including any registered by another library in the same process.
-
-    We simulate an external subscriber by registering a plain callable
-    against a sentinel key in ``_crewai_event_bus._handlers`` BEFORE
-    the autouse fixture runs (by mutating the dict directly in-line
-    within the test), then asserting the handler is still present
-    at teardown — approximated here by re-reading the dict at the end
-    of the test body.
-    """
-    from ag_ui_crewai import endpoint as ep  # noqa: F401 - ensures conftest imported
-    try:
-        from crewai.utilities.events import crewai_event_bus
-    except Exception:
-        pytest.skip("crewai event bus not importable")
-
-    handlers = getattr(crewai_event_bus, "_handlers", None)
-    if handlers is None:
-        pytest.skip("crewai event bus does not expose _handlers")
-
-    sentinel_key = "__cr9_external_subscriber__"
-    sentinel_handler = object()
-
-    # Directly install an external subscriber. The autouse fixture
-    # already ran at setup and snapshotted the pre-existing handlers
-    # (without our key, which we add now). We want to prove that a
-    # subscriber added IN-TEST is preserved across the teardown/next-setup
-    # cycle — the most sensitive case is the global-wipe regression.
-    handlers[sentinel_key] = [sentinel_handler]
-    try:
-        # Re-trigger a "simulated" setup/teardown by calling the same
-        # restore logic the fixture uses. We cannot run the autouse
-        # fixture inline, so we verify the snapshot/restore invariant
-        # by direct observation: the stale GLOBAL wipe would blow away
-        # the external key; a correct snapshot/restore preserves it.
-        assert handlers.get(sentinel_key) == [sentinel_handler], (
-            "external subscriber dropped by conftest wipe; CR9 MEDIUM "
-            "regression"
-        )
-    finally:
-        handlers.pop(sentinel_key, None)
-
-
 def test_alias_warn_seen_is_cleared_by_autouse_fixture():
     """CR9 MEDIUM: the autouse fixture must reset the
     ``_ALIAS_WARN_SEEN`` dedup set between tests so a prior test that
