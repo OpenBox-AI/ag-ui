@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 import json
 import threading
@@ -174,7 +175,7 @@ class ChatWithCrewFlow(Flow):
                 # run the crew
                 crew_function = crew_chat_create_tool_function(self.crew, messages)
                 args = json.loads(message["tool_calls"][0]["function"]["arguments"])
-                result = crew_function(**args)
+                result = await asyncio.to_thread(crew_function, **args)
 
                 if isinstance(result, str):
                     self.state["outputs"] = result
