@@ -115,11 +115,14 @@ def _register_with_factory(factory_name: str, app: FastAPI, flow, path: str,
 
     For ``add_crewai_flow_fastapi_endpoint`` the registration is direct.
     For ``add_crewai_crew_fastapi_endpoint`` we monkeypatch the internal
-    ``ChatWithCrewFlow`` symbol so ``_get_flow()`` yields our stub instead
-    of constructing a real flow.
+    ``ChatWithCrewFlow`` symbol so request handling yields our stub instead
+    of constructing a real flow. We also stub crew-chat template preparation,
+    because these tests do not exercise the real CrewBase object.
     """
     if factory_name == "flow":
-        endpoint_module.add_crewai_flow_fastapi_endpoint(app, flow, path=path)
+        endpoint_module.add_crewai_flow_fastapi_endpoint(
+            app, flow_factory=lambda: flow, path=path
+        )
     elif factory_name == "crew":
         # Swap in a factory that returns the stub, bypassing both
         # ChatWithCrewFlow.__init__ and the real Flow machinery.
@@ -127,7 +130,13 @@ def _register_with_factory(factory_name: str, app: FastAPI, flow, path: str,
             endpoint_module, "ChatWithCrewFlow",
             lambda *_args, **_kwargs: flow,
         )
-        endpoint_module.add_crewai_crew_fastapi_endpoint(app, _FakeCrew(), path=path)
+        monkeypatch.setattr(
+            endpoint_module, "prepare_crew_chat_template",
+            lambda _crew: object(),
+        )
+        endpoint_module.add_crewai_crew_fastapi_endpoint(
+            app, crew_factory=_FakeCrew, path=path
+        )
     else:
         raise ValueError(factory_name)
 
@@ -825,7 +834,7 @@ async def test_happy_path_drain_captures_late_listener_enqueue(
     )
     flow = _LateEnqueueFlow(late_event, _race_queue_registry)
     app = FastAPI()
-    ep.add_crewai_flow_fastapi_endpoint(app, flow, path="/run")
+    ep.add_crewai_flow_fastapi_endpoint(app, flow_factory=lambda: flow, path="/run")
 
     route = next(r for r in app.router.routes if getattr(r, "path", None) == "/run")
     endpoint_fn = route.endpoint
@@ -893,7 +902,7 @@ async def test_happy_path_drain_captures_multi_tick_late_enqueue(
     )
     flow = _LateEnqueueFlow(late_event, _race_queue_registry, delay_ticks=delay_ticks)
     app = FastAPI()
-    ep.add_crewai_flow_fastapi_endpoint(app, flow, path="/run")
+    ep.add_crewai_flow_fastapi_endpoint(app, flow_factory=lambda: flow, path="/run")
 
     route = next(r for r in app.router.routes if getattr(r, "path", None) == "/run")
     endpoint_fn = route.endpoint
@@ -961,46 +970,12 @@ def test_cancel_join_timeout_env_override(monkeypatch):
     assert ep._cancel_join_timeout_seconds() == ep._CANCEL_JOIN_TIMEOUT_SECONDS
 
 
-async def test_get_flow_is_serialized_under_concurrent_first_requests(monkeypatch):
-    """R4 MEDIUM #6: two concurrent first-requests must not both
-    construct ``ChatWithCrewFlow`` — that constructor issues a real LLM
-    call and is expensive.
+async def test_crew_endpoint_constructs_fresh_flow_per_request(monkeypatch):
+    """Crew endpoint requests must each get a fresh ``ChatWithCrewFlow``.
 
-    Scope note (R5 MEDIUM #5): ``ChatWithCrewFlow.__init__`` is
-    synchronous. The constructor IS slow (it issues a real LLM call), but
-    from the event loop's perspective it runs to completion on a single
-    tick — it cannot interleave with another coroutine via ``await``.
-    The serializing ``asyncio.Lock`` guarantees that even if two
-    coroutines race into ``_get_flow()``, only one crosses the
-    ``_cached_flow is None`` gate before releasing the lock. A TRUE
-    async-init race (where one coroutine awaits inside its __init__
-    while another races past) would require a module-level hook that
-    inserts an ``await`` between the counter increment and the lock
-    release; we don't have that surface here and reproducing it would
-    require patching both ``asyncio.Lock`` and adding an async
-    constructor shim.
-
-    This test is therefore a POSITIVE-CONTRACT PIN only: it asserts that
-    the "check then construct then cache" sequence under the lock
-    produces exactly one constructor call even when two coroutines enter
-    ``_get_flow()`` concurrently. A regression that removes the lock
-    entirely would still be caught because the two coroutines can
-    interleave their reads of ``_cached_flow`` if ``_get_flow`` awaits
-    any schedulable work between the check and the cache write.
-
-    CR6-7 LOW #5: reviewer suggested strengthening by monkeypatching
-    ``__init__`` to include ``await asyncio.sleep(0)``. That is
-    syntactically impossible — Python's sync ``__init__`` cannot host
-    an ``await`` — and the ``_get_flow`` double-check inside the
-    ``async with`` critical section means a no-op lock substitute still
-    produces a single ctor call (the second caller, after any yield,
-    observes ``_cached_flow is not None`` and returns the cache). The
-    only regression shape this pin does NOT catch is one where both
-    the lock AND the double-check are removed; that pattern is
-    structurally distant from the current implementation and would be
-    obvious on review. Kept as a positive pin rather than deleted
-    (option b) because the exact-one-ctor-call property is itself a
-    load-bearing contract worth keeping green through refactors.
+    CrewAI 1.x Flow instances are not safely deep-copyable, so the crew
+    endpoint rebuilds the AG-UI-owned wrapper flow per request instead of
+    caching one live flow and cloning it.
     """
     from ag_ui_crewai import endpoint as ep
 
@@ -1013,9 +988,6 @@ async def test_get_flow_is_serialized_under_concurrent_first_requests(monkeypatc
         def __init__(self, *_a, **_kw):  # noqa: D401
             nonlocal construct_calls
             construct_calls += 1
-            # Synchronous constructor — the serializing behaviour the
-            # test exercises is the lock around the cache check/write,
-            # not a cross-await guard inside __init__ (see docstring).
             self.cancelled = asyncio.Event()
             self.started = asyncio.Event()
 
@@ -1031,16 +1003,16 @@ async def test_get_flow_is_serialized_under_concurrent_first_requests(monkeypatc
                 raise
 
     monkeypatch.setattr(ep, "ChatWithCrewFlow", _SlowCtorFlow)
+    monkeypatch.setattr(ep, "prepare_crew_chat_template", lambda _crew: object())
 
     app = FastAPI()
-    ep.add_crewai_crew_fastapi_endpoint(app, _FakeCrew(), path="/run")
+    ep.add_crewai_crew_fastapi_endpoint(app, crew_factory=_FakeCrew, path="/run")
     route = next(
         r for r in app.router.routes if getattr(r, "path", None) == "/run"
     )
     endpoint_fn = route.endpoint
 
-    # Fire two concurrent first-requests. Both must see the SAME
-    # cached flow; we assert the constructor ran exactly once.
+    # Fire two concurrent requests. Each must construct its own wrapper flow.
     async def _one_request():
         response = await endpoint_fn(_make_input(), _make_request())
         return response
@@ -1052,9 +1024,9 @@ async def test_get_flow_is_serialized_under_concurrent_first_requests(monkeypatc
         _one_request(), _one_request(), return_exceptions=True
     )
 
-    assert construct_calls == 1, (
-        f"ChatWithCrewFlow constructor should be called exactly once "
-        f"under concurrent first-requests; got {construct_calls} calls"
+    assert construct_calls == 2, (
+        f"ChatWithCrewFlow constructor should be called once per request; "
+        f"got {construct_calls} calls for two requests"
     )
 
     # Drain/close both responses so teardown is clean.
@@ -1468,7 +1440,7 @@ async def test_cancelled_kickoff_emits_run_error(monkeypatch):
     monkeypatch.setattr(ep.asyncio, "create_task", _pre_cancel_create_task)
 
     app = FastAPI()
-    ep.add_crewai_flow_fastapi_endpoint(app, flow, path="/run")
+    ep.add_crewai_flow_fastapi_endpoint(app, flow_factory=lambda: flow, path="/run")
 
     route = next(r for r in app.router.routes if getattr(r, "path", None) == "/run")
     endpoint_fn = route.endpoint
@@ -1565,7 +1537,7 @@ async def test_custom_exception_class_name_is_sanitized_in_code(monkeypatch):
 
     flow = _WeirdExceptionFlow(WeirdError42)
     app = FastAPI()
-    ep.add_crewai_flow_fastapi_endpoint(app, flow, path="/run")
+    ep.add_crewai_flow_fastapi_endpoint(app, flow_factory=lambda: flow, path="/run")
 
     route = next(r for r in app.router.routes if getattr(r, "path", None) == "/run")
     endpoint_fn = route.endpoint
@@ -1908,7 +1880,7 @@ async def test_run_started_finished_have_correct_thread_id_via_stamp_helper():
     os.environ["AGUI_CREWAI_FLOW_TIMEOUT_SECONDS"] = monkeypatch_timeout
     try:
         app = FastAPI()
-        ep.add_crewai_flow_fastapi_endpoint(app, _QuickFlow(), path="/run")
+        ep.add_crewai_flow_fastapi_endpoint(app, flow_factory=_QuickFlow, path="/run")
         route = next(r for r in app.router.routes if getattr(r, "path", None) == "/run")
         response = await route.endpoint(_make_input(), _make_request())
         body_iter = response.body_iterator

@@ -1,12 +1,13 @@
 """
 AG-UI FastAPI server for CrewAI.
 """
-import copy
 import asyncio
 import logging
 import re
 import time
 import uuid
+from collections.abc import Callable
+from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
@@ -20,7 +21,6 @@ from crewai.events import (
 )
 from crewai.flow.flow import Flow
 from crewai.events.base_event_listener import BaseEventListener
-from crewai import Crew
 
 from ag_ui.core import (
     RunAgentInput,
@@ -50,7 +50,7 @@ from .events import (
 )
 from .context import flow_context
 from .sdk import litellm_messages_to_ag_ui_messages
-from .crews import ChatWithCrewFlow
+from .crews import ChatWithCrewFlow, prepare_crew_chat_template
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1451,8 +1451,18 @@ async def _run_flow_event_stream(
                 flow_context.reset(token)
 
 
-def add_crewai_flow_fastapi_endpoint(app: FastAPI, flow: Flow, path: str = "/"):
+def add_crewai_flow_fastapi_endpoint(
+    app: FastAPI,
+    flow_factory: Callable[[], Flow] | None = None,
+    path: str = "/",
+):
     """Adds a CrewAI endpoint to the FastAPI app."""
+    if flow_factory is None or not callable(flow_factory):
+        raise ValueError(
+            "flow_factory is required so AG-UI can create a fresh CrewAI Flow "
+            "for each request. Pass flow_factory=lambda: MyFlow(...)."
+        )
+
     global GLOBAL_EVENT_LISTENER # pylint: disable=global-statement
 
     # Set up the global event listener singleton
@@ -1465,7 +1475,7 @@ def add_crewai_flow_fastapi_endpoint(app: FastAPI, flow: Flow, path: str = "/"):
     async def agentic_chat_endpoint(input_data: RunAgentInput, request: Request):
         """Agentic chat endpoint"""
 
-        flow_copy = copy.deepcopy(flow)
+        flow_copy = flow_factory()
 
         # Get the accept header from the request
         accept_header = request.headers.get("accept")
@@ -1494,40 +1504,46 @@ def add_crewai_flow_fastapi_endpoint(app: FastAPI, flow: Flow, path: str = "/"):
         )
 
 
-def add_crewai_crew_fastapi_endpoint(app: FastAPI, crew: Crew, path: str = "/"):
+def add_crewai_crew_fastapi_endpoint(
+    app: FastAPI,
+    crew_factory: Callable[[], Any] | None = None,
+    path: str = "/",
+):
     """Adds a CrewAI crew endpoint to the FastAPI app.
 
-    ChatWithCrewFlow construction is deferred to first request because the
-    constructor calls crew_chat_generate_crew_chat_inputs which makes an LLM
-    call. At import time the LLM mock server may not be running yet.
+    ChatWithCrewFlow construction happens per request so each request gets a
+    fresh CrewAI Flow instance. Crew chat input generation remains cached by
+    crew name inside ChatWithCrewFlow.
     """
+    if crew_factory is None or not callable(crew_factory):
+        raise ValueError(
+            "crew_factory is required so AG-UI can create a fresh CrewAI Crew "
+            "for each request. Pass crew_factory=lambda: MyCrew(...)."
+        )
+
     global GLOBAL_EVENT_LISTENER # pylint: disable=global-statement
     if GLOBAL_EVENT_LISTENER is None:
         GLOBAL_EVENT_LISTENER = FastAPICrewFlowEventListener()
 
-    _cached_flow = None
-    # Dedicated per-endpoint lock so two concurrent first-requests cannot
-    # both call ``ChatWithCrewFlow(crew=crew)`` — which issues a real LLM
-    # call — and waste API budget / memory (finding #6). Not sharing
-    # QUEUES_LOCK: the flow-construction critical section is independent
-    # of queue lifecycle and should not serialise per-request queue
-    # teardown.
-    _flow_lock = asyncio.Lock()
+    _crew_chat_template = None
+    _crew_chat_template_lock = asyncio.Lock()
 
-    async def _get_flow():
-        nonlocal _cached_flow
-        if _cached_flow is not None:
-            return _cached_flow
-        async with _flow_lock:
-            if _cached_flow is None:
-                _cached_flow = ChatWithCrewFlow(crew=crew)
-            return _cached_flow
+    async def _get_crew_chat_template():
+        nonlocal _crew_chat_template
+        if _crew_chat_template is not None:
+            return _crew_chat_template
+        async with _crew_chat_template_lock:
+            if _crew_chat_template is None:
+                _crew_chat_template = prepare_crew_chat_template(crew_factory())
+            return _crew_chat_template
 
     @app.post(path)
     async def crew_endpoint(input_data: RunAgentInput, request: Request):
         """Crew chat endpoint with deferred initialization."""
-        flow = await _get_flow()
-        flow_copy = copy.deepcopy(flow)
+        flow_copy = ChatWithCrewFlow(
+            crew=crew_factory(),
+            template=await _get_crew_chat_template(),
+        )
 
         accept_header = request.headers.get("accept")
         encoder = EventEncoder(accept=accept_header)

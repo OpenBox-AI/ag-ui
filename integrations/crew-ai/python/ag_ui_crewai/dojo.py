@@ -16,49 +16,49 @@ app = FastAPI(title="CrewAI Dojo Example Server")
 
 add_crewai_flow_fastapi_endpoint(
     app=app,
-    flow=AgenticChatFlow(),
+    flow_factory=AgenticChatFlow,
     path="/agentic_chat",
 )
 
 add_crewai_flow_fastapi_endpoint(
     app=app,
-    flow=HumanInTheLoopFlow(),
+    flow_factory=HumanInTheLoopFlow,
     path="/human_in_the_loop",
 )
 
 add_crewai_flow_fastapi_endpoint(
     app=app,
-    flow=ToolBasedGenerativeUIFlow(),
+    flow_factory=ToolBasedGenerativeUIFlow,
     path="/tool_based_generative_ui",
 )
 
 add_crewai_flow_fastapi_endpoint(
     app=app,
-    flow=AgenticGenerativeUIFlow(),
+    flow_factory=AgenticGenerativeUIFlow,
     path="/agentic_generative_ui",
 )
 
 add_crewai_flow_fastapi_endpoint(
     app=app,
-    flow=SharedStateFlow(),
+    flow_factory=SharedStateFlow,
     path="/shared_state",
 )
 
 add_crewai_flow_fastapi_endpoint(
     app=app,
-    flow=PredictiveStateUpdatesFlow(),
+    flow_factory=PredictiveStateUpdatesFlow,
     path="/predictive_state_updates",
 )
 
 add_crewai_crew_fastapi_endpoint(
     app=app,
-    crew=CrewChatCrew(),
+    crew_factory=CrewChatCrew,
     path="/crew_chat",
 )
 
 add_crewai_flow_fastapi_endpoint(
     app=app,
-    flow=ErrorFlow(),
+    flow_factory=ErrorFlow,
     path="/error_flow",
 )
 

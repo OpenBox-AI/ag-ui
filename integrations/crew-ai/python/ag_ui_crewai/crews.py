@@ -1,6 +1,7 @@
 import uuid
-import copy
 import json
+import threading
+from dataclasses import dataclass
 from typing import Any, cast
 from crewai import Crew, Flow
 from crewai.flow import start
@@ -19,6 +20,43 @@ from .sdk import (
 )
 
 _CREW_INPUTS_CACHE = {}
+_CREW_INPUTS_CACHE_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class CrewChatTemplate:
+    crew_name: str
+    crew_chat_inputs: Any
+    crew_tool_schema: dict[str, Any]
+    system_message: str
+
+
+def prepare_crew_chat_template(crew: Any) -> CrewChatTemplate:
+    crew_instance = cast(Any, crew).crew().copy()
+
+    if crew_instance.chat_llm is None:
+        raise ValueError("Crew chat LLM is not set")
+
+    crew_name = crew.name
+    chat_llm = crew_chat_initialize_chat_llm(crew_instance)
+
+    with _CREW_INPUTS_CACHE_LOCK:
+        if crew_name not in _CREW_INPUTS_CACHE:
+            _CREW_INPUTS_CACHE[crew_name] = crew_chat_generate_crew_chat_inputs(
+                crew_instance,
+                crew_name,
+                chat_llm,
+            )
+        crew_chat_inputs = _CREW_INPUTS_CACHE[crew_name]
+    crew_tool_schema = crew_chat_generate_crew_tool_schema(crew_chat_inputs)
+    system_message = crew_chat_build_system_message(crew_chat_inputs)
+
+    return CrewChatTemplate(
+        crew_name=crew_name,
+        crew_chat_inputs=crew_chat_inputs,
+        crew_tool_schema=crew_tool_schema,
+        system_message=system_message,
+    )
 
 # Per-read idle guard (seconds) for LiteLLM streaming requests. LiteLLM
 # forwards this to the underlying HTTP client, where it acts as a
@@ -75,31 +113,25 @@ class ChatWithCrewFlow(Flow):
 
     def __init__(
             self, *,
-            crew: Crew
+            crew: Crew,
+            template: CrewChatTemplate | None = None,
         ):
         super().__init__()
 
 
-        self.crew = copy.deepcopy(cast(Any, crew).crew())
+        self.crew = cast(Any, crew).crew().copy()
 
         if self.crew.chat_llm is None:
             raise ValueError("Crew chat LLM is not set")
 
-        self.crew_name = crew.name
+        if template is None:
+            template = prepare_crew_chat_template(crew)
+
+        self.crew_name = template.crew_name
         self.chat_llm = crew_chat_initialize_chat_llm(self.crew)
-
-        if crew.name not in _CREW_INPUTS_CACHE:
-            self.crew_chat_inputs = crew_chat_generate_crew_chat_inputs(
-                self.crew,
-                self.crew_name,
-                self.chat_llm
-            )
-            _CREW_INPUTS_CACHE[ crew.name] = self.crew_chat_inputs
-        else:
-            self.crew_chat_inputs = _CREW_INPUTS_CACHE[ crew.name]
-
-        self.crew_tool_schema = crew_chat_generate_crew_tool_schema(self.crew_chat_inputs)
-        self.system_message = crew_chat_build_system_message(self.crew_chat_inputs)
+        self.crew_chat_inputs = template.crew_chat_inputs
+        self.crew_tool_schema = template.crew_tool_schema
+        self.system_message = template.system_message
 
     @start()
     async def chat(self):
